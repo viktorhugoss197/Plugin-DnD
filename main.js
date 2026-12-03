@@ -5,7 +5,7 @@ const {
 
 const VIEW_TYPE = "dnd-sheet-view";
 const EXT = "dndsheet";
-const BUILD_VERSION = "1.16.2";            // versão do código (main.js); o manifest.json deve ter o mesmo número
+const BUILD_VERSION = "1.16.3";            // versão do código (main.js); o manifest.json deve ter o mesmo número
 let PLUGIN_VERSION = BUILD_VERSION;
 const SCHEMA_VERSION = 6;                  // formato da ficha de jogador (.dndsheet)
 const CREATURE_SCHEMA_VERSION = 1;         // formato da ficha de criatura (.dndcreature)
@@ -1648,7 +1648,7 @@ class SheetUI {
     const st = d.resourceState[def.id] || (d.resourceState[def.id] = resInitState(def));
     const cur = resCur(d, def);
     const max = def.max;
-    const card = parent.createDiv({ cls: `dnd-res dnd-res-${def.kind}${st.active ? " on" : ""}` });
+    const card = parent.createDiv({ cls: `dnd-res dnd-res-${def.kind}` });
     const head = card.createDiv({ cls: "dnd-res-head" });
     this.star(head, def, "pinned");
     head.createSpan({ cls: "dnd-res-icon", text: def.icon || "✨" });
