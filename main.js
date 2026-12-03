@@ -5,9 +5,9 @@ const {
 
 const VIEW_TYPE = "dnd-sheet-view";
 const EXT = "dndsheet";
-const BUILD_VERSION = "1.15.3";            // versão do código (main.js); o manifest.json deve ter o mesmo número
+const BUILD_VERSION = "1.16.2";            // versão do código (main.js); o manifest.json deve ter o mesmo número
 let PLUGIN_VERSION = BUILD_VERSION;
-const SCHEMA_VERSION = 5;                  // formato da ficha de jogador (.dndsheet)
+const SCHEMA_VERSION = 6;                  // formato da ficha de jogador (.dndsheet)
 const CREATURE_SCHEMA_VERSION = 1;         // formato da ficha de criatura (.dndcreature)
 const CEXT = "dndcreature";
 const CREATURE_VIEW = "dnd-creature-view";
@@ -69,6 +69,7 @@ function defaultData() {
     spells: "",
     coins: { pc: 0, pp: 0, pe: 0, po: 0, pl: 0 },
     equipment: "", features: "", proficiencies: "",
+    inventory: [], acManual: 10,
     personality: "", ideals: "", bonds: "", flaws: "",
     backstory: "", notes: "",
   };
@@ -87,6 +88,9 @@ function defaultData() {
 //   3 = plugin 1.7  skillBonus / saveBonus: número -> lista [n, ...]; + skillCols / saveCols
 //   4 = plugin 1.9  + spellbook (blocos de magia); o texto livre `spells` é mantido como está
 //   5 = plugin 1.15 + resources, resourceState, resourceDismissed (recursos de classe e modelos de recursos)
+//   6 = plugin 1.16 + inventory (Inventário Inteligente) e acManual (CA digitada à mão, preservada
+//                     para quando nenhuma armadura estiver equipada); `equipment` e `coins` NÃO são
+//                     tocados nem migrados, continuam existindo exatamente como estavam.
 //   Os plugins 1.8, 1.10 e 1.11 NÃO alteraram o formato (a 1.10 só acrescentou o carimbo
 //   informativo pluginVersion).
 // Cada passo é aditivo e idempotente: completa e converte, nunca apaga dado do usuário.
@@ -98,6 +102,7 @@ const isObj = (x) => !!x && typeof x === "object" && !Array.isArray(x);
 function detectSheetSchema(raw) {
   const n = Number(raw.schemaVersion);
   if (isFinite(n) && n >= 1) return Math.floor(n);
+  if (Array.isArray(raw.inventory) || raw.acManual != null) return 6;
   if (Array.isArray(raw.resources)) return 5;
   if (Array.isArray(raw.spellbook)) return 4;
   if (Array.isArray(raw.skillCols) || Array.isArray(raw.saveCols)) return 3;
@@ -146,6 +151,14 @@ const SHEET_MIGRATIONS = [
       if (!Array.isArray(d.resources)) { d.resources = []; log.push("+ resources"); }
       if (!isObj(d.resourceState)) { d.resourceState = {}; log.push("+ resourceState"); }
       if (!Array.isArray(d.resourceDismissed)) { d.resourceDismissed = []; log.push("+ resourceDismissed"); }
+    },
+  },
+  {
+    to: 6, // plugin 1.16: Inventário Inteligente
+    up(d, log) {
+      if (!Array.isArray(d.inventory)) { d.inventory = []; log.push("+ inventory"); }
+      if (d.acManual == null) { d.acManual = Number(d.ac) || 10; log.push("+ acManual (preservado a partir da CA atual)"); }
+      // `equipment` (texto livre) e `coins` não são tocados: continuam existindo como estavam.
     },
   },
 ];
@@ -216,7 +229,12 @@ function normalize(parsed) {
   d.attacks = (Array.isArray(d.attacks) ? d.attacks : [])
     .map((x) => (isObj(x) ? x : x == null ? null : { name: String(x) }))
     .filter(Boolean)
-    .map((a) => Object.assign({ name: "", bonus: "", damage: "" }, a));
+    .map((a) => Object.assign({ name: "", bonus: "", damage: "", sourceItemId: null }, a));
+  d.inventory = (Array.isArray(d.inventory) ? d.inventory : [])
+    .map((x) => (isObj(x) ? x : x == null ? null : { name: String(x) }))
+    .filter(Boolean)
+    .map(cleanInventoryItem);
+  if (d.acManual == null) d.acManual = Number(d.ac) || 10;
   d.spellbook = (Array.isArray(d.spellbook) ? d.spellbook : [])
     .filter((x) => x && typeof x === "object")
     .map((x) => {
@@ -582,6 +600,116 @@ function toHomebrewery(d) {
   return out.join("\n");
 }
 
+
+// ---------------------------------------------------------------------
+// Inventário Inteligente (v1.16)
+// Evolução do campo "Itens" (texto livre, preservado em d.equipment) com itens estruturados.
+// Cada item vive só dentro da ficha do seu personagem (sem biblioteca compartilhada nesta versão).
+// ---------------------------------------------------------------------
+const ITEM_CATEGORIES = [["arma", "Arma"], ["armadura", "Armadura"], ["consumivel", "Consumível"], ["geral", "Geral"]];
+
+function newInventoryItem(category = "geral") {
+  const it = cleanInventoryItem({ category });
+  it.id = uid();
+  return it;
+}
+
+// Garante que qualquer objeto vire um item de inventário válido, preservando campos desconhecidos.
+function cleanInventoryItem(x) {
+  const src = isObj(x) ? x : {};
+  const it = Object.assign({
+    id: "", name: "", category: "geral", qty: 1, weight: 0, value: "",
+    location: "", notes: "", image: "", equipped: false,
+    // arma
+    damage: "", bonus: "",
+    // armadura
+    acBase: null, isShield: false,
+    // item mágico com cargas, vinculado a um Recurso
+    isMagic: false, resourceMax: 1, resourceRecover: "long", linkedResourceId: null,
+  }, src);
+  it.id = String(src.id || uid());
+  it.name = String(it.name == null ? "" : it.name);
+  it.category = String(it.category || "geral");
+  it.qty = Math.max(0, resInt(it.qty, 1));
+  it.weight = Math.max(0, Number(it.weight) || 0);
+  it.value = String(it.value == null ? "" : it.value);
+  it.location = String(it.location == null ? "" : it.location);
+  it.notes = String(it.notes == null ? "" : it.notes);
+  it.image = String(it.image == null ? "" : it.image);
+  it.equipped = !!it.equipped;
+  it.damage = String(it.damage == null ? "" : it.damage);
+  it.bonus = String(it.bonus == null ? "" : it.bonus);
+  it.acBase = it.acBase === null || it.acBase === undefined || it.acBase === "" ? null : Number(it.acBase) || 0;
+  it.isShield = !!it.isShield;
+  it.isMagic = !!it.isMagic;
+  it.resourceMax = Math.max(1, resInt(it.resourceMax, 1));
+  it.resourceRecover = RES_RECOVER.some(([k]) => k === it.resourceRecover) ? it.resourceRecover : "long";
+  it.linkedResourceId = it.linkedResourceId || null;
+  return it;
+}
+
+function invTotalWeight(d) {
+  return d.inventory.reduce((a, it) => a + it.weight * it.qty, 0);
+}
+function invCarryCapacity(d) {
+  return (Number(d.abilities.str) || 10) * 15;
+}
+function invIsOverloaded(d) {
+  return invTotalWeight(d) > invCarryCapacity(d);
+}
+
+// Sincroniza (ou remove) a linha de Ataques gerada por uma Arma equipada do inventário.
+function invSyncWeaponAttack(d, item) {
+  const i = d.attacks.findIndex((a) => a.sourceItemId === item.id);
+  if (!item.equipped) { if (i >= 0) d.attacks.splice(i, 1); return; }
+  const row = { name: item.name, bonus: item.bonus, damage: item.damage, sourceItemId: item.id };
+  if (i >= 0) Object.assign(d.attacks[i], row); else d.attacks.push(row);
+}
+function invEquipWeapon(d, item, on) {
+  item.equipped = on;
+  invSyncWeaponAttack(d, item);
+}
+
+// Recalcula d.ac a partir das Armaduras/Escudos equipados; sem nenhuma armadura de corpo
+// equipada, devolve o controlo a d.acManual (o valor digitado à mão).
+function invRecalcAC(d) {
+  const equippedArmor = d.inventory.filter((it) => it.category === "armadura" && it.equipped);
+  const body = equippedArmor.find((it) => !it.isShield);
+  const shieldBonus = equippedArmor.filter((it) => it.isShield).reduce((a, it) => a + (it.acBase || 0), 0);
+  d.ac = (body ? (body.acBase || 0) : (Number(d.acManual) || 0)) + shieldBonus;
+}
+function invEquipArmor(d, item, on) {
+  if (on && !item.isShield) {
+    // só uma armadura de corpo por vez: desequipa qualquer outra automaticamente
+    d.inventory.forEach((it) => { if (it !== item && it.category === "armadura" && !it.isShield) it.equipped = false; });
+  }
+  item.equipped = on;
+  invRecalcAC(d);
+}
+
+// Usa 1 unidade de um consumível. Devolve false (e não faz nada) se já estiver em 0.
+function invUseConsumable(item) {
+  if (item.qty <= 0) return false;
+  item.qty -= 1;
+  return true;
+}
+
+// Vincula/desvincula um item mágico com cargas a um Recurso (reaproveita o sistema de Recursos).
+function invLinkMagicResource(d, item) {
+  const def = cleanResource({
+    name: item.name || "Item mágico", kind: "points", icon: "🔮",
+    max: item.resourceMax, initial: item.resourceMax,
+    recover: { on: item.resourceRecover, amount: "all" },
+    source: { type: "custom", label: "Item: " + (item.name || "") },
+  });
+  resAdd(d, def);
+  item.linkedResourceId = def.id;
+}
+function invUnlinkMagicResource(d, item) {
+  if (!item.linkedResourceId) return;
+  resDelete(d, item.linkedResourceId);
+  item.linkedResourceId = null;
+}
 
 // ---------------------------------------------------------------------
 // Interface da ficha (reutilizável: aba, janela flutuante, bloco de código)
@@ -1021,6 +1149,152 @@ class SheetUI {
     draw();
   }
 
+  // Inventário Inteligente: lista de itens por categoria, com peso/carga, equipar e usar.
+  renderInventory(parent) {
+    const d = this.d;
+    const wrap = parent.createDiv({ cls: "dnd-inventory" });
+    const bar = wrap.createDiv({ cls: "dnd-inv-bar" });
+    const search = bar.createEl("input", { type: "text", attr: { placeholder: "Buscar item..." } });
+    const weightInfo = wrap.createDiv({ cls: "dnd-inv-weight" });
+    const list = wrap.createDiv({ cls: "dnd-inv-list" });
+
+    const draw = () => {
+      this.dropUpdaters("inv");
+      list.empty();
+      const q = search.value.trim().toLowerCase();
+      this.live(weightInfo, () => {
+        const total = invTotalWeight(d), cap = invCarryCapacity(d);
+        return `Peso: ${total} / ${cap} lb` + (invIsOverloaded(d) ? " ▪" : "");
+      }, "inv");
+      ITEM_CATEGORIES.forEach(([key, label]) => {
+        const items = d.inventory.filter((it) => it.category === key && (!q || it.name.toLowerCase().includes(q)));
+        const extra = !ITEM_CATEGORIES.some(([k]) => k === key);
+        if (!items.length) return;
+        list.createEl("h5", { cls: "dnd-inv-group", text: `${label} (${items.length})` });
+        items.forEach((it) => this.inventoryRow(list, it, draw));
+      });
+      // categorias personalizadas criadas pelo jogador (fora das 4 padrão)
+      const custom = [...new Set(d.inventory.map((it) => it.category))].filter((c) => !ITEM_CATEGORIES.some(([k]) => k === c));
+      custom.forEach((cat) => {
+        const items = d.inventory.filter((it) => it.category === cat && (!q || it.name.toLowerCase().includes(q)));
+        if (!items.length) return;
+        list.createEl("h5", { cls: "dnd-inv-group", text: `${cat} (${items.length})` });
+        items.forEach((it) => this.inventoryRow(list, it, draw));
+      });
+      if (!d.inventory.length) list.createDiv({ cls: "dnd-hint", text: "Nenhum item ainda. Clique em + Adicionar item." });
+    };
+    search.addEventListener("input", draw);
+
+    const addBar = wrap.createDiv({ cls: "dnd-inv-addbar" });
+    const sel = addBar.createEl("select");
+    ITEM_CATEGORIES.forEach(([k, l]) => sel.createEl("option", { value: k, text: l }));
+    addBar.createEl("button", { text: "+ Adicionar item", cls: "mod-cta" }).addEventListener("click", () => {
+      d.inventory.push(newInventoryItem(sel.value));
+      this.changed();
+      draw();
+    });
+    draw();
+  }
+
+  inventoryRow(parent, it, redraw) {
+    const d = this.d;
+    const row = parent.createDiv({ cls: "dnd-inv-row" + (it.equipped ? " equipped" : "") });
+    const head = row.createDiv({ cls: "dnd-inv-head" });
+    this.input(head, it, "name", { placeholder: "Nome do item", cls: "dnd-inv-name" });
+    const qtyWrap = head.createDiv({ cls: "dnd-inv-qty-wrap" });
+    qtyWrap.createSpan({ cls: "dnd-inv-qty-label", text: "Qtd." });
+    this.input(qtyWrap, it, "qty", { type: "number", cls: "dnd-inv-qty" });
+
+    if (it.category === "arma" || it.category === "armadura") {
+      const btn = head.createEl("button", { text: it.equipped ? "Equipado" : "Equipar" });
+      btn.toggleClass("on", !!it.equipped);
+      btn.addEventListener("click", () => {
+        if (it.category === "arma") invEquipWeapon(d, it, !it.equipped);
+        else invEquipArmor(d, it, !it.equipped);
+        this.changed();
+        redraw();
+      });
+    }
+    if (it.category === "consumivel") {
+      head.createEl("button", { text: "Usar" }).addEventListener("click", () => {
+        if (it.qty <= 0) { new Notice(`${it.name || "Item"} acabou.`, 4000); return; }
+        if (!confirm(`Usar 1 ${it.name || "item"}?`)) return;
+        invUseConsumable(it);
+        this.changed();
+        redraw();
+      });
+    }
+    const del = head.createEl("button", { cls: "dnd-inv-del", text: "✕" });
+    del.addEventListener("click", () => {
+      const i = d.inventory.indexOf(it);
+      if (i >= 0) d.inventory.splice(i, 1);
+      invSyncWeaponAttack(d, Object.assign({}, it, { equipped: false })); // remove o ataque vinculado, se houver
+      if (it.category === "armadura") invRecalcAC(d);
+      if (it.linkedResourceId) invUnlinkMagicResource(d, it);
+      this.changed();
+      redraw();
+    });
+
+    const body = row.createDiv({ cls: "dnd-inv-body dnd-grid dnd-grid-3" });
+    this.field(body, "Peso (lb)", it, "weight", { type: "number" });
+    this.field(body, "Valor", it, "value");
+    this.field(body, "Localização", it, "location");
+    this.field(body, "Descrição", it, "notes");
+    const imgWrap = body.createDiv({ cls: "dnd-field" });
+    imgWrap.createEl("label", { text: "Imagem (opcional)" });
+    const imgInput = this.input(imgWrap, it, "image", { placeholder: "caminho do vault, ex.: anexos/espada.png" });
+    const imgPreview = imgWrap.createEl("img", { cls: "dnd-inv-img-preview" });
+    const updatePreview = () => {
+      imgPreview.style.display = "none";
+      imgPreview.removeAttribute("src");
+      if (!it.image || !this.app) return;
+      const file = this.app.vault.getAbstractFileByPath(it.image);
+      if (file instanceof TFile) { imgPreview.src = this.app.vault.getResourcePath(file); imgPreview.style.display = ""; }
+    };
+    imgInput.addEventListener("input", updatePreview);
+    updatePreview();
+
+    if (it.category === "arma") {
+      // Sincroniza com Ataques sem redesenhar a lista (redesenhar a cada letra tirava o foco do campo).
+      const onEdit = () => { if (it.equipped) invSyncWeaponAttack(d, it); this.changed(); };
+      this.field(body, "Dano", it, "damage").querySelector("input").addEventListener("input", onEdit);
+      this.field(body, "Bônus", it, "bonus").querySelector("input").addEventListener("input", onEdit);
+    }
+    if (it.category === "armadura") {
+      const lbl = body.createDiv({ cls: "dnd-field" });
+      lbl.createEl("label", { text: "É escudo?" });
+      const chk = lbl.createEl("input", { type: "checkbox" });
+      chk.checked = !!it.isShield;
+      chk.addEventListener("change", () => { it.isShield = chk.checked; invRecalcAC(d); this.changed(); redraw(); });
+      this.field(body, "CA base / bônus", it, "acBase", { type: "number" }).querySelector("input")
+        .addEventListener("input", () => { if (it.equipped) invRecalcAC(d); this.changed(); });
+    }
+
+    const magicWrap = row.createDiv({ cls: "dnd-row" });
+    const magChk = magicWrap.createEl("label");
+    const magInput = magChk.createEl("input", { type: "checkbox" });
+    magInput.checked = !!it.isMagic;
+    magChk.createSpan({ text: " Item mágico com cargas" });
+    magInput.addEventListener("change", () => {
+      it.isMagic = magInput.checked;
+      if (!it.isMagic && it.linkedResourceId) invUnlinkMagicResource(d, it);
+      this.changed();
+      redraw();
+    });
+    if (it.isMagic) {
+      this.field(magicWrap, "Cargas", it, "resourceMax", { type: "number" });
+      if (it.linkedResourceId) {
+        magicWrap.createEl("button", { text: "Desvincular recurso" }).addEventListener("click", () => {
+          invUnlinkMagicResource(d, it); this.changed(); redraw();
+        });
+      } else {
+        magicWrap.createEl("button", { text: "Vincular a um Recurso", cls: "mod-cta" }).addEventListener("click", () => {
+          invLinkMagicResource(d, it); this.changed(); redraw();
+        });
+      }
+    }
+  }
+
   spellCard(parent, s, redraw) {
     const d = this.d;
     const open = this.openSpells.has(s.id);
@@ -1315,8 +1589,11 @@ class SheetUI {
     const sec = this.section(parent, "Recursos de Classe");
     const bar = sec.createDiv({ cls: "dnd-res-toolbar" });
     const list = sec.createDiv({ cls: "dnd-res-list" });
+    // Modo de exibição (como no Explorador de Arquivos): não é salvo na ficha, só dura a sessão.
+    if (this.resView === undefined) this.resView = "list";
 
     const draw = () => {
+      list.className = "dnd-res-list view-" + this.resView;
       list.empty();
       const shown = d.resources.filter((r) => !compact || r.pinned);
       if (!d.resources.length) list.createDiv({ cls: "dnd-hint", text: "Nenhum recurso ainda. Use + Novo recurso ou Aplicar modelo." });
@@ -1341,6 +1618,13 @@ class SheetUI {
       this.changed(); draw();
       new Notice(n.length ? `Descanso curto: ${n.join(", ")} recuperado(s).` : "Descanso curto: nenhum recurso para recuperar.");
     });
+    if (!compact) {
+      const viewSel = bar.createEl("select", { cls: "dnd-res-viewsel", attr: { title: "Modo de exibição" } });
+      [["list", "Lista"], ["details", "Detalhes"], ["s", "Ícones pequenos"], ["m", "Ícones médios"], ["l", "Ícones grandes"], ["xl", "Ícones extra grandes"]]
+        .forEach(([val, label]) => viewSel.createEl("option", { value: val, text: label }));
+      viewSel.value = this.resView;
+      viewSel.addEventListener("change", () => { this.resView = viewSel.value; draw(); });
+    }
     btn(compact ? "Desc. longo" : "Descanso longo", "Restaura PV, espaços de magia e os recursos de descanso curto e longo", () => {
       const n = this.longRestAll();
       this.hpHistory.length = 0;
@@ -1613,10 +1897,15 @@ class SheetUI {
     this.area(c2, "Características e habilidades", d, "features", 10);
     this.area(c2, "Proficiências e idiomas", d, "proficiencies", 5);
 
-    // ===== Coluna 3: magia, equipamento, personalidade =====
-    const c3 = cols.createDiv({ cls: "dnd-col" });
+    // ===== Coluna 3: magia, itens e personagem =====
+    // Visualmente continua uma única coluna no modo normal; no modo compacto
+    // cada sub-bloco (c3a/c3b/c3c) vira sua própria aba (Magia / Itens / Personagem).
+    const c3 = cols.createDiv();
+    const c3a = c3.createDiv({ cls: "dnd-col" });
+    const c3b = c3.createDiv({ cls: "dnd-col" });
+    const c3c = c3.createDiv({ cls: "dnd-col" });
 
-    const sp = this.section(c3, "Magia");
+    const sp = this.section(c3a, "Magia");
     const spHead = sp.createDiv({ cls: "dnd-grid dnd-grid-3" });
     const sa = spHead.createDiv({ cls: "dnd-field" });
     sa.createEl("label", { text: "Atributo de conjuração" });
@@ -1643,26 +1932,29 @@ class SheetUI {
     this.renderSpellbook(sp);
     this.area(sp, "Notas de magias (texto livre)", d, "spells", 4);
 
-    const eq = this.section(c3, "Equipamento");
+    const eq = this.section(c3b, "Equipamento");
     const coins = eq.createDiv({ cls: "dnd-grid dnd-grid-5" });
     [["pc", "PC"], ["pp", "PP"], ["pe", "PE"], ["po", "PO"], ["pl", "PL"]].forEach(([k, l]) =>
       this.field(coins, l, d.coins, k, { type: "number" }));
     this.area(eq, "Itens", d, "equipment", 10);
 
-    const pers = this.section(c3, "Personalidade");
+    const inv = this.section(c3b, "Inventário");
+    this.renderInventory(inv);
+
+    const pers = this.section(c3c, "Personalidade");
     this.area(pers, "Traços de personalidade", d, "personality", 3);
     this.area(pers, "Ideais", d, "ideals", 3);
     this.area(pers, "Vínculos", d, "bonds", 3);
     this.area(pers, "Defeitos", d, "flaws", 3);
 
-    const extra = this.section(c3, "História e notas");
+    const extra = this.section(c3c, "História e notas");
     this.area(extra, "História do personagem", d, "backstory", 8);
     this.area(extra, "Notas", d, "notes", 8);
 
     // Modo compacto (janela pequena / nota): uma coluna por aba
     if (this.compact) {
       root.addClass("dnd-compact");
-      const cs = [c1, c2, c3];
+      const cs = [c1, c2, c3a, c3b, c3c];
       const bar = root.createDiv({ cls: "dnd-tabs" });
       root.insertBefore(bar, cols);
       const btns = [];
@@ -1671,7 +1963,7 @@ class SheetUI {
         cs.forEach((c, j) => c.toggleClass("active", j === i));
         btns.forEach((b, j) => b.toggleClass("active", j === i));
       };
-      ["Atributos", "Combate", "Magia e itens"].forEach((n, i) => {
+      ["Atributos", "Combate", "Magia", "Itens", "Personagem"].forEach((n, i) => {
         const b = bar.createEl("button", { text: n });
         b.addEventListener("click", () => show(i));
         btns.push(b);
@@ -2113,16 +2405,7 @@ class FloatingSheet {
     const closeBtn = bar.createEl("button", { text: "✕", attr: { "aria-label": "Fechar" } });
     const body = el.createDiv({ cls: "dnd-float-body" });
 
-    minBtn.addEventListener("click", () => {
-      const minimizing = !el.hasClass("min");
-      el.toggleClass("min", minimizing);
-      if (minimizing) {
-        el.style.height = "auto";
-      } else {
-        const savedGeo = p.geo[this.file.path] || geo;
-        el.style.height = (savedGeo.h || geo.h) + "px";
-      }
-    });
+    minBtn.addEventListener("click", () => el.toggleClass("min", !el.hasClass("min")));
     closeBtn.addEventListener("click", () => this.close());
 
     // arrastar pela barra de título

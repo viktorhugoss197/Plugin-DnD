@@ -1,9 +1,9 @@
 {
   "id": "dnd-sheet",
-  "name": "DnD Character Sheet",
-  "version": "1.15.3",
+  "name": "Ficha de D&D",
+  "version": "1.16.2",
   "minAppVersion": "1.4.0",
-  "description": "Editable DnD 5e character sheets with automatic ability modifiers and dice rolls.",
+  "description": "Ficha de personagem de D&D 5e totalmente editável, com cálculo automático de modificadores e rolagem de dados.",
   "author": "viktorhugoss197",
   "isDesktopOnly": false
 }
