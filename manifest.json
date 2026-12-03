@@ -1,6 +1,6 @@
 {
   "id": "dnd-sheet",
-  "name": "D&D Database",
+  "name": "DnD Character Sheet",
   "version": "1.16.3",
   "minAppVersion": "1.4.0",
   "description": "Ficha de personagem de D&D 5e totalmente editável, com cálculo automático de modificadores e rolagem de dados.",
