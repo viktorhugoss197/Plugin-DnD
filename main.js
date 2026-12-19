@@ -2448,7 +2448,7 @@ class DndSheetView extends TextFileView {
   }
 
   getViewType() { return VIEW_TYPE; }
-  getDisplayText() { return this.file ? this.file.basename : "D&D Database"; }
+  getDisplayText() { return this.file ? this.file.basename : "DnD Database"; }
   getIcon() { return "scroll"; }
 
   getViewData() {
@@ -2458,7 +2458,7 @@ class DndSheetView extends TextFileView {
 
   setViewData(data) {
     const parsed = parseSheet(data);
-    if (!parsed) new Notice("D&D Database: arquivo inválido, usando ficha vazia.");
+    if (!parsed) new Notice("DnD Database: arquivo inválido, usando ficha vazia.");
     this.data_ = parsed || defaultData();
     if (parsed && reportMigration(parsed, this.file && this.file.basename)) this.requestSave();   // grava a ficha já migrada, uma única vez
     this.ui = new SheetUI(this.contentEl, this.data_, () => this.requestSave(), {
@@ -3386,7 +3386,7 @@ module.exports = class DndSheetPlugin extends Plugin {
     const mv = this.manifest && this.manifest.version;
     if (mv && mv !== BUILD_VERSION) {
       console.warn(`[dnd-sheet] manifest.json (v${mv}) e main.js (v${BUILD_VERSION}) são de versões diferentes.`);
-      new Notice(`D&D Database: o manifest.json é da v${mv}, mas o main.js é da v${BUILD_VERSION}. Reinstale os arquivos do plugin e reinicie o Obsidian.`, 20000);
+      new Notice(`DnD Database: o manifest.json é da v${mv}, mas o main.js é da v${BUILD_VERSION}. Reinstale os arquivos do plugin e reinicie o Obsidian.`, 20000);
     }
     const saved = (await this.loadData()) || {};
     // versões 1.1/1.2 guardavam só a geometria na raiz; migra para { geo, intercept }
