@@ -5,9 +5,9 @@ const {
 
 const VIEW_TYPE = "dnd-sheet-view";
 const EXT = "dndsheet";
-const BUILD_VERSION = "1.16.3";            // versão do código (main.js); o manifest.json deve ter o mesmo número
+const BUILD_VERSION = "1.17.1";            // versão do código (main.js); o manifest.json deve ter o mesmo número
 let PLUGIN_VERSION = BUILD_VERSION;
-const SCHEMA_VERSION = 6;                  // formato da ficha de jogador (.dndsheet)
+const SCHEMA_VERSION = 7;                  // formato da ficha de jogador (.dndsheet)
 const CREATURE_SCHEMA_VERSION = 1;         // formato da ficha de criatura (.dndcreature)
 const CEXT = "dndcreature";
 const CREATURE_VIEW = "dnd-creature-view";
@@ -69,7 +69,7 @@ function defaultData() {
     spells: "",
     coins: { pc: 0, pp: 0, pe: 0, po: 0, pl: 0 },
     equipment: "", features: "", proficiencies: "",
-    inventory: [], acManual: 10,
+    inventory: [], acManual: 10, acMods: [],
     personality: "", ideals: "", bonds: "", flaws: "",
     backstory: "", notes: "",
   };
@@ -91,6 +91,10 @@ function defaultData() {
 //   6 = plugin 1.16 + inventory (Inventário Inteligente) e acManual (CA digitada à mão, preservada
 //                     para quando nenhuma armadura estiver equipada); `equipment` e `coins` NÃO são
 //                     tocados nem migrados, continuam existindo exatamente como estavam.
+//   7 = plugin 1.17 + acMods[] (modificadores manuais de CA) e os campos armorType/magicBonus nos
+//                     itens de Armadura do inventário. `acManual` passa a significar "CA base sem
+//                     armadura" (antes era a CA inteira digitada à mão) — o valor numérico em si
+//                     não é alterado pela migração, só o que ele representa no cálculo.
 //   Os plugins 1.8, 1.10 e 1.11 NÃO alteraram o formato (a 1.10 só acrescentou o carimbo
 //   informativo pluginVersion).
 // Cada passo é aditivo e idempotente: completa e converte, nunca apaga dado do usuário.
@@ -102,6 +106,7 @@ const isObj = (x) => !!x && typeof x === "object" && !Array.isArray(x);
 function detectSheetSchema(raw) {
   const n = Number(raw.schemaVersion);
   if (isFinite(n) && n >= 1) return Math.floor(n);
+  if (Array.isArray(raw.acMods)) return 7;
   if (Array.isArray(raw.inventory) || raw.acManual != null) return 6;
   if (Array.isArray(raw.resources)) return 5;
   if (Array.isArray(raw.spellbook)) return 4;
@@ -159,6 +164,13 @@ const SHEET_MIGRATIONS = [
       if (!Array.isArray(d.inventory)) { d.inventory = []; log.push("+ inventory"); }
       if (d.acManual == null) { d.acManual = Number(d.ac) || 10; log.push("+ acManual (preservado a partir da CA atual)"); }
       // `equipment` (texto livre) e `coins` não são tocados: continuam existindo como estavam.
+    },
+  },
+  {
+    to: 7, // plugin 1.17: CA dinâmica (base + Destreza + armadura + escudo + modificadores manuais)
+    up(d, log) {
+      if (!Array.isArray(d.acMods)) { d.acMods = []; log.push("+ acMods"); }
+      // acManual passa a ser "CA base sem armadura"; o número não muda, só o significado.
     },
   },
 ];
@@ -235,6 +247,10 @@ function normalize(parsed) {
     .filter(Boolean)
     .map(cleanInventoryItem);
   if (d.acManual == null) d.acManual = Number(d.ac) || 10;
+  d.acMods = (Array.isArray(d.acMods) ? d.acMods : [])
+    .map((x) => (isObj(x) ? x : null))
+    .filter(Boolean)
+    .map(cleanAcMod);
   d.spellbook = (Array.isArray(d.spellbook) ? d.spellbook : [])
     .filter((x) => x && typeof x === "object")
     .map((x) => {
@@ -622,8 +638,9 @@ function cleanInventoryItem(x) {
     location: "", notes: "", image: "", equipped: false,
     // arma
     damage: "", bonus: "",
-    // armadura
-    acBase: null, isShield: false,
+    // armadura: acBase = valor-base impresso na armadura (ou bônus fixo, se escudo);
+    // armorType decide quanto de Destreza entra (ignorado quando isShield); magicBonus soma à parte.
+    acBase: null, isShield: false, armorType: "leve", magicBonus: 0,
     // item mágico com cargas, vinculado a um Recurso
     isMagic: false, resourceMax: 1, resourceRecover: "long", linkedResourceId: null,
   }, src);
@@ -641,11 +658,28 @@ function cleanInventoryItem(x) {
   it.bonus = String(it.bonus == null ? "" : it.bonus);
   it.acBase = it.acBase === null || it.acBase === undefined || it.acBase === "" ? null : Number(it.acBase) || 0;
   it.isShield = !!it.isShield;
+  it.armorType = ["leve", "media", "pesada"].includes(it.armorType) ? it.armorType : "leve";
+  it.magicBonus = Number(it.magicBonus) || 0;
   it.isMagic = !!it.isMagic;
   it.resourceMax = Math.max(1, resInt(it.resourceMax, 1));
   it.resourceRecover = RES_RECOVER.some(([k]) => k === it.resourceRecover) ? it.resourceRecover : "long";
   it.linkedResourceId = it.linkedResourceId || null;
   return it;
+}
+
+// Modificadores manuais de CA (anel de proteção, bênção, efeito temporário, penalidade...).
+// Independentes do inventário e dos Recursos — complementam o cálculo, nunca o substituem.
+function newAcMod() { return cleanAcMod({ id: uid() }); }
+function cleanAcMod(x) {
+  const src = isObj(x) ? x : {};
+  const m = Object.assign({ id: "", name: "", value: 0, note: "", kind: "permanente", active: true }, src);
+  m.id = String(src.id || uid());
+  m.name = String(m.name == null ? "" : m.name);
+  m.value = resInt(m.value, 0, -99);
+  m.note = String(m.note == null ? "" : m.note);
+  m.kind = m.kind === "temporario" ? "temporario" : "permanente";
+  m.active = m.active !== false;
+  return m;
 }
 
 function invTotalWeight(d) {
@@ -670,13 +704,47 @@ function invEquipWeapon(d, item, on) {
   invSyncWeaponAttack(d, item);
 }
 
-// Recalcula d.ac a partir das Armaduras/Escudos equipados; sem nenhuma armadura de corpo
-// equipada, devolve o controlo a d.acManual (o valor digitado à mão).
+// CA dinâmica: Base (sem armadura) ou valor-base da Armadura equipada, + Destreza (limitada pelo
+// tipo da armadura: leve = tudo, média = até +2, pesada = nada), + bônus de Escudo(s) equipados
+// (acBase + magicBonus de cada), + modificadores manuais ativos (d.acMods). Guarda o detalhamento
+// em d.acBreakdown (só leitura, pra exibição) e o total em d.ac, como sempre.
+// Procura um recurso de classe cuja fórmula alternativa de CA esteja ativa agora.
+function invActiveAcOverride(d) {
+  return (d.resources || []).find((def) => {
+    if (!(def.acOverride && def.acOverride.enabled)) return false;
+    const st = d.resourceState[def.id];
+    return st && st.active;
+  }) || null;
+}
+
 function invRecalcAC(d) {
   const equippedArmor = d.inventory.filter((it) => it.category === "armadura" && it.equipped);
   const body = equippedArmor.find((it) => !it.isShield);
-  const shieldBonus = equippedArmor.filter((it) => it.isShield).reduce((a, it) => a + (it.acBase || 0), 0);
-  d.ac = (body ? (body.acBase || 0) : (Number(d.acManual) || 0)) + shieldBonus;
+  const shields = equippedArmor.filter((it) => it.isShield);
+  const dexMod = mod(d.abilities ? d.abilities.dex : 10);
+  // A fórmula alternativa (Defesa sem Armadura etc.) só vale sem armadura de corpo equipada —
+  // é a própria regra da habilidade, e evita duas "bases" disputando o cálculo ao mesmo tempo.
+  const override = !body ? invActiveAcOverride(d) : null;
+
+  let base, dexApplied, armorBonus = 0, armorType = null, overrideName = null;
+  if (body) {
+    base = Number(body.acBase) || 0;
+    armorBonus = Number(body.magicBonus) || 0;
+    armorType = body.armorType;
+    dexApplied = armorType === "pesada" ? 0 : armorType === "media" ? Math.min(dexMod, 2) : dexMod;
+  } else if (override) {
+    base = Number(override.acOverride.base) || 0;
+    dexApplied = override.acOverride.attrs.reduce((a, k) => a + mod(d.abilities ? d.abilities[k] : 10), 0);
+    overrideName = override.name || "Recurso de classe";
+  } else {
+    base = Number(d.acManual) || 10;
+    dexApplied = dexMod;
+  }
+  const shieldBonus = shields.reduce((a, it) => a + (Number(it.acBase) || 0) + (Number(it.magicBonus) || 0), 0);
+  const other = (d.acMods || []).filter((m) => m.active).reduce((a, m) => a + (Number(m.value) || 0), 0);
+
+  d.acBreakdown = { base, dexMod: dexApplied, armorBonus, shieldBonus, other, armorType, hasShield: shields.length > 0, overrideName, overrideAttrs: override ? override.acOverride.attrs : null };
+  d.ac = base + dexApplied + armorBonus + shieldBonus + other;
 }
 function invEquipArmor(d, item, on) {
   if (on && !item.isShield) {
@@ -916,7 +984,7 @@ class SheetUI {
       c.createDiv({ cls: "dnd-sum-label", text: label });
       return c.createDiv({ cls: "dnd-sum-val" });
     };
-    chip("CA").setText(String(d.ac));
+    live(chip("CA"), () => { invRecalcAC(d); return String(d.ac); });
     const iniCalc = () => this.abilityMod("dex") + Number(d.initiativeBonus || 0);
     btn(chip("Iniciativa"), () => fmt(iniCalc()), () => this.roll("Iniciativa", iniCalc()), "dnd-sum-btn big");
     chip("Deslocamento").setText(String(d.speed));
@@ -1149,6 +1217,114 @@ class SheetUI {
     draw();
   }
 
+  // CA dinâmica: base + Destreza (limitada pela armadura equipada) + armadura + escudo + manuais.
+  // Lê tudo do inventário (via invRecalcAC) e de d.acMods — nunca duplica a fonte dos bônus.
+  // Painel de CA: total em destaque + lista das fontes que contribuem (cada uma com seu nome e,
+  // quando aplicável, um atalho pra onde ela vive de verdade — item do Inventário ou Recurso de
+  // Classe). Não recalcula nada aqui: só lê d.acBreakdown, que invRecalcAC já preenche (Prompt 2).
+  renderArmorClass(parent) {
+    const d = this.d;
+    const wrap = parent.createDiv({ cls: "dnd-ac" });
+    const head = wrap.createDiv({ cls: "dnd-ac-head" });
+    head.createDiv({ cls: "dnd-ac-head-label", text: "CA ATUAL" });
+    const totalEl = head.createDiv({ cls: "dnd-ac-total" });
+    const overrideBox = wrap.createDiv({ cls: "dnd-ac-override" });
+    const rows = wrap.createDiv({ cls: "dnd-ac-rows" });
+    const baseWrap = wrap.createDiv({ cls: "dnd-ac-base" });
+    baseWrap.createEl("label", { text: "CA base (sem armadura equipada)" });
+    this.input(baseWrap, d, "acManual", { type: "number" }).addEventListener("input", () => invRecalcAC(d));
+    const status = wrap.createDiv({ cls: "dnd-ac-status" });
+
+    const addRow = (label, value, source, jump) => {
+      const r = rows.createDiv({ cls: "dnd-ac-row" + (jump ? " clickable" : "") });
+      r.createSpan({ cls: "dnd-ac-row-label", text: label });
+      if (source) r.createSpan({ cls: "dnd-ac-row-src", text: source });
+      r.createSpan({ cls: "dnd-ac-row-val", text: fmt(value) });
+      if (jump) { r.setAttr("title", "Clique para ir até a origem"); r.addEventListener("click", jump); }
+    };
+
+    this.live(totalEl, () => {
+      invRecalcAC(d);
+      const b = d.acBreakdown;
+      rows.empty();
+      overrideBox.empty();
+      overrideBox.toggleClass("show", !!b.overrideName);
+
+      const equipped = d.inventory.filter((it) => it.category === "armadura" && it.equipped);
+      const body = equipped.find((it) => !it.isShield);
+      const shields = equipped.filter((it) => it.isShield);
+
+      if (b.overrideName) {
+        const def = (d.resources || []).find((r) => r.acOverride && r.acOverride.enabled && d.resourceState[r.id] && d.resourceState[r.id].active);
+        overrideBox.createDiv({ cls: "dnd-ac-override-title", text: "⚡ " + b.overrideName + " ativa — substitui a fórmula convencional" });
+        const formula = "Fórmula: " + b.base + (b.overrideAttrs || []).map((k) => " + " + resLabel(ABILITIES, k)).join("");
+        overrideBox.createDiv({ cls: "dnd-ac-override-formula", text: formula });
+        const chips = overrideBox.createDiv({ cls: "dnd-ac-override-attrs" });
+        (b.overrideAttrs || []).forEach((k) => chips.createSpan({ cls: "dnd-ac-chip", text: `${resLabel(ABILITIES, k)} ${fmt(mod(d.abilities ? d.abilities[k] : 10))}` }));
+        if (def) overrideBox.addEventListener("click", () => this.jumpTo("dnd-res-" + def.id, 1));
+        addRow("Base (fórmula alternativa)", b.base, null, null);
+      } else if (body) {
+        addRow("Armadura", b.base + b.armorBonus, body.name || "Armadura", () => this.jumpTo("dnd-inv-item-" + body.id, 3));
+        if (b.armorType !== "pesada") addRow("Destreza" + (b.armorType === "media" ? " (máx. +2)" : ""), b.dexMod, null, null);
+      } else {
+        addRow("Base", b.base, null, null);
+        addRow("Destreza", b.dexMod, null, null);
+      }
+      shields.forEach((sh) => addRow("Escudo", (Number(sh.acBase) || 0) + (Number(sh.magicBonus) || 0), sh.name || "Escudo", () => this.jumpTo("dnd-inv-item-" + sh.id, 3)));
+      if (b.other) addRow("Modificadores adicionais", b.other, null, () => this.jumpTo("dnd-acmods-area", null));
+
+      const typeLbl = b.overrideName ? null
+        : b.armorType === "pesada" ? "Armadura pesada: Destreza não se aplica."
+        : b.armorType === "media" ? "Armadura média: Destreza limitada a +2."
+        : b.armorType === "leve" ? "Armadura leve: Destreza inteira." : "Sem armadura de corpo equipada.";
+      status.setText(typeLbl || "");
+      baseWrap.toggleClass("dnd-hidden", !!b.overrideName || !!body);
+      return String(d.ac);
+    }, "ac");
+
+    this.renderAcMods(wrap);
+  }
+
+  // "Modificadores adicionais": gerenciamento completo (adicionar/editar/ativar/desativar/remover)
+  // sem precisar sair da ficha. Bônus e penalidades diferenciados por cor.
+  renderAcMods(parent) {
+    const d = this.d;
+    const wrap = parent.createDiv({ cls: "dnd-acmods", attr: { id: "dnd-acmods-area" } });
+    wrap.createDiv({ cls: "dnd-acmods-title", text: "Modificadores adicionais" });
+    const list = wrap.createDiv();
+    const draw = () => {
+      list.empty();
+      if (!d.acMods.length) list.createDiv({ cls: "dnd-hint", text: "Nenhum modificador adicional. Ex.: Anel de proteção (+1), Bênção mágica (+1), Penalidade (−2)." });
+      d.acMods.forEach((m) => {
+        const row = list.createDiv({ cls: "dnd-acmods-row" + (m.active ? "" : " off") + (m.value < 0 ? " neg" : m.value > 0 ? " pos" : ""), attr: { id: "dnd-acmod-" + m.id } });
+        this.input(row, m, "name", { placeholder: "Nome (ex.: Anel de proteção)" });
+        this.input(row, m, "value", { type: "number", cls: "dnd-acmods-val" }).addEventListener("input", () => {
+          row.toggleClass("neg", m.value < 0); row.toggleClass("pos", m.value > 0);
+          invRecalcAC(d); this.changed();
+        });
+        const kindSel = row.createEl("select");
+        [["permanente", "Permanente"], ["temporario", "Temporário"]].forEach(([v, l]) => kindSel.createEl("option", { value: v, text: l }));
+        kindSel.value = m.kind;
+        kindSel.addEventListener("change", () => { m.kind = kindSel.value; this.changed(); });
+        this.input(row, m, "note", { placeholder: "Origem/descrição" });
+        const toggle = row.createEl("button", { text: m.active ? "Ativo" : "Inativo" });
+        toggle.addEventListener("click", () => { m.active = !m.active; invRecalcAC(d); this.changed(); draw(); });
+        const del = row.createEl("button", { cls: "dnd-inv-del", text: "✕" });
+        del.addEventListener("click", () => {
+          const i = d.acMods.indexOf(m);
+          if (i >= 0) d.acMods.splice(i, 1);
+          invRecalcAC(d); this.changed(); draw();
+        });
+      });
+    };
+    draw();
+    wrap.createEl("button", { text: "+ Modificador de CA" }).addEventListener("click", () => {
+      d.acMods.push(newAcMod());
+      this.changed();
+      draw();
+    });
+  }
+
   // Inventário Inteligente: lista de itens por categoria, com peso/carga, equipar e usar.
   renderInventory(parent) {
     const d = this.d;
@@ -1198,7 +1374,7 @@ class SheetUI {
 
   inventoryRow(parent, it, redraw) {
     const d = this.d;
-    const row = parent.createDiv({ cls: "dnd-inv-row" + (it.equipped ? " equipped" : "") });
+    const row = parent.createDiv({ cls: "dnd-inv-row" + (it.equipped ? " equipped" : ""), attr: { id: "dnd-inv-item-" + it.id } });
     const head = row.createDiv({ cls: "dnd-inv-head" });
     this.input(head, it, "name", { placeholder: "Nome do item", cls: "dnd-inv-name" });
     const qtyWrap = head.createDiv({ cls: "dnd-inv-qty-wrap" });
@@ -1268,6 +1444,17 @@ class SheetUI {
       chk.addEventListener("change", () => { it.isShield = chk.checked; invRecalcAC(d); this.changed(); redraw(); });
       this.field(body, "CA base / bônus", it, "acBase", { type: "number" }).querySelector("input")
         .addEventListener("input", () => { if (it.equipped) invRecalcAC(d); this.changed(); });
+      this.field(body, "Bônus mágico", it, "magicBonus", { type: "number" }).querySelector("input")
+        .addEventListener("input", () => { if (it.equipped) invRecalcAC(d); this.changed(); });
+      if (!it.isShield) {
+        const tWrap = body.createDiv({ cls: "dnd-field" });
+        tWrap.createEl("label", { text: "Tipo de armadura (limite de Destreza)" });
+        const tSel = tWrap.createEl("select");
+        [["leve", "Leve (Destreza inteira)"], ["media", "Média (Destreza até +2)"], ["pesada", "Pesada (sem Destreza)"]]
+          .forEach(([v, l]) => tSel.createEl("option", { value: v, text: l }));
+        tSel.value = it.armorType;
+        tSel.addEventListener("change", () => { it.armorType = tSel.value; if (it.equipped) invRecalcAC(d); this.changed(); });
+      }
     }
 
     const magicWrap = row.createDiv({ cls: "dnd-row" });
@@ -1648,7 +1835,7 @@ class SheetUI {
     const st = d.resourceState[def.id] || (d.resourceState[def.id] = resInitState(def));
     const cur = resCur(d, def);
     const max = def.max;
-    const card = parent.createDiv({ cls: `dnd-res dnd-res-${def.kind}` });
+    const card = parent.createDiv({ cls: `dnd-res dnd-res-${def.kind}${st.active ? " on" : ""}`, attr: { id: "dnd-res-" + def.id } });
     const head = card.createDiv({ cls: "dnd-res-head" });
     this.star(head, def, "pinned");
     head.createSpan({ cls: "dnd-res-icon", text: def.icon || "✨" });
@@ -1656,6 +1843,7 @@ class SheetUI {
     const srcTxt = def.source.label || (def.source.type !== "custom" ? resLabel(RES_SOURCES, def.source.type) : "");
     if (srcTxt) head.createSpan({ cls: "dnd-res-src", text: srcTxt });
     if (def.tpl && def.tpl.orphan) head.createSpan({ cls: "dnd-res-src", text: "fora do modelo" });
+    if (def.acOverride && def.acOverride.enabled) head.createSpan({ cls: "dnd-res-src", attr: { title: "Enquanto ativo, substitui a fórmula da CA" }, text: "🛡️ CA" });
     const open = this.resOpen.has(def.id);
     head.createEl("button", { cls: "dnd-res-btn", text: open ? "▾" : "ⓘ", attr: { title: "Descrição e recuperação", "data-act": "info" } })
       .addEventListener("click", () => { if (open) this.resOpen.delete(def.id); else this.resOpen.add(def.id); redraw(); });
@@ -1839,8 +2027,8 @@ class SheetUI {
     const c2 = cols.createDiv({ cls: "dnd-col" });
 
     const cb = this.section(c2, "Combate");
+    this.renderArmorClass(cb);
     const cg = cb.createDiv({ cls: "dnd-grid dnd-grid-3" });
-    this.field(cg, "CA", d, "ac", { type: "number" });
     const ini = cg.createDiv({ cls: "dnd-stat" });
     ini.createEl("label", { text: "Iniciativa" });
     const inib = ini.createEl("button", { cls: "dnd-mod-sm" });
@@ -1963,13 +2151,28 @@ class SheetUI {
         cs.forEach((c, j) => c.toggleClass("active", j === i));
         btns.forEach((b, j) => b.toggleClass("active", j === i));
       };
+      this.showTab = show; // exposto pra atalhos clicáveis (ex.: CA → item do Inventário na aba "Itens")
       ["Atributos", "Combate", "Magia", "Itens", "Personagem"].forEach((n, i) => {
         const b = bar.createEl("button", { text: n });
         b.addEventListener("click", () => show(i));
         btns.push(b);
       });
       show(this.tab || 0);
+    } else {
+      this.showTab = null; // modo largo: tudo já está visível, não precisa trocar de aba
     }
+  }
+
+  // Rola até um elemento (por id) e dá um destaque rápido; troca de aba antes, se preciso (modo compacto).
+  jumpTo(id, tabIdx) {
+    const go = () => {
+      const el = this.root.querySelector("#" + CSS.escape(id));
+      if (!el) return;
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      el.addClass("dnd-jump-flash");
+      setTimeout(() => el.removeClass("dnd-jump-flash"), 1200);
+    };
+    if (tabIdx != null && this.showTab) { this.showTab(tabIdx); setTimeout(go, 30); } else go();
   }
 }
 
@@ -2245,7 +2448,7 @@ class DndSheetView extends TextFileView {
   }
 
   getViewType() { return VIEW_TYPE; }
-  getDisplayText() { return this.file ? this.file.basename : "Ficha de D&D"; }
+  getDisplayText() { return this.file ? this.file.basename : "D&D Database"; }
   getIcon() { return "scroll"; }
 
   getViewData() {
@@ -2255,7 +2458,7 @@ class DndSheetView extends TextFileView {
 
   setViewData(data) {
     const parsed = parseSheet(data);
-    if (!parsed) new Notice("Ficha de D&D: arquivo inválido, usando ficha vazia.");
+    if (!parsed) new Notice("D&D Database: arquivo inválido, usando ficha vazia.");
     this.data_ = parsed || defaultData();
     if (parsed && reportMigration(parsed, this.file && this.file.basename)) this.requestSave();   // grava a ficha já migrada, uma única vez
     this.ui = new SheetUI(this.contentEl, this.data_, () => this.requestSave(), {
@@ -2715,7 +2918,7 @@ const RES_DICE = ["d4", "d6", "d8", "d10", "d12", "d20"];
 const RES_RECOVER = [["short", "Descanso curto"], ["long", "Descanso longo"], ["turn", "Início do turno"], ["manual", "Recuperação manual"], ["custom", "Outra condição"]];
 const RES_SOURCES = [["class", "Classe"], ["subclass", "Subclasse"], ["ability", "Habilidade"], ["custom", "Personalizado"]];
 const RES_ICONS = ["✨", "🔥", "🛡️", "⚔️", "🌀", "💧", "🌿", "🐺", "🎲", "⚡", "🕯️", "📿", "🗡️", "🏹", "🔮", "❤️"];
-const RES_SYNC_FIELDS = ["name", "desc", "kind", "icon", "max", "initial", "die", "recover", "durationRounds", "endNote", "source", "notes"];
+const RES_SYNC_FIELDS = ["name", "desc", "kind", "icon", "max", "initial", "die", "recover", "durationRounds", "endNote", "source", "notes", "acOverride"];
 const resLabel = (list, key) => (list.find(([k]) => k === key) || [key, key])[1];
 const resInt = (v, def, min = 0) => { const n = Number(v); return Math.max(min, Math.floor(isFinite(n) ? n : def)); };
 const resCounted = (def) => def.kind === "points" || def.kind === "uses" || def.kind === "dice";
@@ -2724,6 +2927,9 @@ const RES_DEFAULTS = () => ({
   id: "", name: "", desc: "", kind: "points", icon: "✨", max: 1, initial: 1, die: "d6",
   recover: { on: "long", amount: "all", note: "" }, durationRounds: 0, endNote: "",
   source: { type: "custom", label: "" }, notes: "", tpl: null, ov: [],
+  // Só tem efeito em recursos "toggle"/"duration": enquanto ativo, substitui a fórmula convencional
+  // de CA (Base + Destreza) por "base + soma dos atributos marcados" — ex.: Defesa sem Armadura.
+  acOverride: { enabled: false, base: 10, attrs: ["dex"], note: "" },
 });
 
 function newResource(kind = "points") {
@@ -2763,6 +2969,13 @@ function cleanResource(x) {
     ? Object.assign({ file: String(r.tpl.file), key: String(r.tpl.key) }, r.tpl.orphan ? { orphan: true } : {})
     : null;
   r.ov = Array.isArray(r.ov) ? r.ov.filter((f) => RES_SYNC_FIELDS.includes(f)) : [];
+  const ao = isObj(r.acOverride) ? r.acOverride : {};
+  r.acOverride = {
+    enabled: !!ao.enabled && (r.kind === "toggle" || r.kind === "duration"),
+    base: resInt(ao.base, 10, -99),
+    attrs: Array.isArray(ao.attrs) ? ao.attrs.filter((k) => ABILITIES.some(([ak]) => ak === k)) : ["dex"],
+    note: String(ao.note == null ? "" : ao.note),
+  };
   return r;
 }
 
@@ -2789,18 +3002,29 @@ function resRecover(d, def, n = 1) {
   const st = d.resourceState[def.id]; const cur = resCur(d, def); const nv = Math.min(resCap(def), cur + n);
   st.cur = nv; return nv - cur;
 }
+// Só uma habilidade "substitui a fórmula de CA" pode ficar ativa ao mesmo tempo: ativar uma
+// desativa automaticamente qualquer outra já ativa (evita somar duas fórmulas incompatíveis).
+function resDeactivateOtherAcOverrides(d, def) {
+  if (!(def.acOverride && def.acOverride.enabled)) return;
+  d.resources.forEach((other) => {
+    if (other === def || !(other.acOverride && other.acOverride.enabled)) return;
+    const os = d.resourceState[other.id];
+    if (os && os.active) { os.active = false; os.left = 0; os.running = false; }
+  });
+}
 function resSetActive(d, def, on) {
   const st = d.resourceState[def.id];
   if (!on) { st.active = false; st.left = 0; st.running = false; return; }
+  resDeactivateOtherAcOverrides(d, def);
   st.active = true;
   if (def.durationRounds > 0) { st.left = def.durationRounds; st.running = true; } else { st.left = 0; st.running = false; }
 }
 function resDuration(d, def, action) {
   const st = d.resourceState[def.id];
-  if (action === "start") { st.left = Math.max(1, def.durationRounds); st.running = true; st.active = true; }
+  if (action === "start") { resDeactivateOtherAcOverrides(d, def); st.left = Math.max(1, def.durationRounds); st.running = true; st.active = true; }
   else if (action === "pause") st.running = false;
   else if (action === "resume") { if (st.left > 0) st.running = true; }
-  else if (action === "plus") { st.left += 1; st.active = true; }
+  else if (action === "plus") { resDeactivateOtherAcOverrides(d, def); st.left += 1; st.active = true; }
   else if (action === "minus") { st.left = Math.max(0, st.left - 1); if (st.left === 0) { st.running = false; st.active = false; } }
   else if (action === "end") { st.left = 0; st.running = false; st.active = false; }
 }
@@ -3012,6 +3236,39 @@ class ResourceEditorModal extends Modal {
     if (w.kind === "duration") { num("Duração em rodadas", "durationRounds", { min: 1 }); text("Condição de encerramento", "endNote"); }
     if (w.kind === "markers") { num("Máximo (vazio = sem limite)", "max", { nullable: true }); num("Quantidade inicial", "initial"); }
 
+    if (w.kind === "toggle" || w.kind === "duration") {
+      if (!w.acOverride) w.acOverride = { enabled: false, base: 10, attrs: ["dex"], note: "" };
+      field("Enquanto ativo, substitui a fórmula da CA (ex.: Defesa sem Armadura)", (wrap) => {
+        const i = wrap.createEl("input", { type: "checkbox" });
+        i.checked = !!w.acOverride.enabled;
+        i.addEventListener("change", () => { w.acOverride.enabled = i.checked; this.draw(); });
+      });
+      if (w.acOverride.enabled) {
+        field("CA base da fórmula (ex.: 10)", (wrap) => {
+          const i = wrap.createEl("input", { type: "number" });
+          i.value = String(w.acOverride.base);
+          i.addEventListener("input", () => { w.acOverride.base = Number(i.value) || 0; });
+        });
+        field("Atributos somados (no lugar de só Destreza)", (wrap) => {
+          ABILITIES.forEach(([k, label]) => {
+            const lab = wrap.createEl("label", { cls: "dnd-acov-attr" });
+            const chk = lab.createEl("input", { type: "checkbox" });
+            chk.checked = w.acOverride.attrs.includes(k);
+            chk.addEventListener("change", () => {
+              w.acOverride.attrs = chk.checked ? [...new Set([...w.acOverride.attrs, k])] : w.acOverride.attrs.filter((x) => x !== k);
+            });
+            lab.createSpan({ text: " " + label });
+          });
+        });
+        field("Observação (aparece no detalhamento da CA)", (wrap) => {
+          const i = wrap.createEl("input", { type: "text" });
+          i.value = w.acOverride.note || "";
+          i.addEventListener("input", () => { w.acOverride.note = i.value; });
+        });
+        contentEl.createDiv({ cls: "dnd-hint", text: "Só entra em vigor sem nenhuma Armadura de corpo equipada no Inventário, e só uma habilidade desse tipo pode ficar ativa por vez (ativar esta desativa automaticamente outra)." });
+      }
+    }
+
     select("Recuperação", "recOn", RES_RECOVER, w.recover.on, (v) => { w.recover.on = v; this.draw(); });
     if (resCounted(w) && ["short", "long", "turn"].includes(w.recover.on)) {
       field("Quantidade recuperada por vez (vazio = tudo)", (wrap) => {
@@ -3129,7 +3386,7 @@ module.exports = class DndSheetPlugin extends Plugin {
     const mv = this.manifest && this.manifest.version;
     if (mv && mv !== BUILD_VERSION) {
       console.warn(`[dnd-sheet] manifest.json (v${mv}) e main.js (v${BUILD_VERSION}) são de versões diferentes.`);
-      new Notice(`Ficha de D&D: o manifest.json é da v${mv}, mas o main.js é da v${BUILD_VERSION}. Reinstale os arquivos do plugin e reinicie o Obsidian.`, 20000);
+      new Notice(`D&D Database: o manifest.json é da v${mv}, mas o main.js é da v${BUILD_VERSION}. Reinstale os arquivos do plugin e reinicie o Obsidian.`, 20000);
     }
     const saved = (await this.loadData()) || {};
     // versões 1.1/1.2 guardavam só a geometria na raiz; migra para { geo, intercept }

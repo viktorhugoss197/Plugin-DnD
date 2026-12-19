@@ -263,7 +263,7 @@
 .dnd-res-bar { height: 5px; margin-top: 4px; border-radius: 3px; background: var(--background-modifier-border); overflow: hidden; }
 .dnd-res-fill { height: 100%; background: var(--interactive-accent); }
 .dnd-res-toggle { height: auto; padding: 2px 12px; font-weight: 700; cursor: pointer; }
-.dnd-res-toggle.on { background: #e0a800; color: #222; border-color: #e0a800; }
+.dnd-res-toggle.on { background: #e0a800; color: #222; }
 .dnd-res-detail { margin-top: 6px; padding-top: 4px; border-top: 1px solid var(--background-modifier-border); font-size: 0.9em; }
 .dnd-res-palette { display: flex; flex-wrap: wrap; gap: 2px; margin-top: 4px; }
 .dnd-res-palette button { height: auto; padding: 0 4px; }
@@ -290,3 +290,40 @@
 .dnd-inv-del { flex: none; }
 .dnd-inv-addbar { display: flex; gap: 8px; margin-top: 8px; }
 .dnd-inv-img-preview { display: none; max-width: 120px; max-height: 120px; object-fit: cover; border-radius: 4px; margin-top: 6px; }
+
+/* ---------- CA dinâmica (v1.17) ---------- */
+.dnd-ac { border: 1px solid var(--background-modifier-border); border-radius: 8px; padding: 10px; margin-bottom: 10px; background: var(--background-primary); }
+.dnd-ac-head { display: flex; align-items: baseline; justify-content: center; gap: 8px; }
+.dnd-ac-head-label { font-size: 0.72em; letter-spacing: 0.04em; color: var(--text-muted); }
+.dnd-ac-total { font-size: 2em; font-weight: 700; color: var(--interactive-accent); line-height: 1; }
+.dnd-ac-rows { margin-top: 8px; }
+.dnd-ac-row { display: flex; align-items: center; gap: 6px; padding: 3px 2px; border-bottom: 1px solid var(--background-modifier-border); font-size: 0.9em; }
+.dnd-ac-row-label { color: var(--text-muted); }
+.dnd-ac-row-src { font-style: italic; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dnd-ac-row-val { font-weight: 700; margin-left: auto; }
+.dnd-ac-row.clickable { cursor: pointer; }
+.dnd-ac-row.clickable:hover { background: var(--background-modifier-hover); border-radius: 4px; }
+.dnd-ac-override { display: none; border: 1px solid var(--interactive-accent); border-radius: 6px; padding: 6px 8px; margin: 6px 0; cursor: pointer; }
+.dnd-ac-override.show { display: block; }
+.dnd-ac-override-title { font-weight: 700; color: var(--interactive-accent); }
+.dnd-ac-override-formula { font-size: 0.8em; color: var(--text-muted); margin-top: 2px; }
+.dnd-ac-override-attrs { margin-top: 4px; }
+.dnd-ac-chip { display: inline-block; font-size: 0.78em; background: var(--background-modifier-border); border-radius: 10px; padding: 1px 8px; margin: 2px 4px 0 0; }
+.dnd-ac-base { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.dnd-ac-base label { font-size: 0.85em; color: var(--text-muted); flex: 1; }
+.dnd-ac-base input { width: 70px !important; flex: none; }
+.dnd-ac-status { font-size: 0.75em; color: var(--text-faint); text-align: center; margin-top: 2px; min-height: 1em; }
+.dnd-acmods { margin-top: 10px; border-top: 1px dashed var(--background-modifier-border); padding-top: 8px; }
+.dnd-acmods-title { font-size: 0.78em; text-transform: uppercase; letter-spacing: 0.03em; color: var(--text-muted); margin-bottom: 4px; }
+.dnd-acmods-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 3px 4px; border-bottom: 1px solid var(--background-modifier-border); border-left: 3px solid transparent; }
+.dnd-acmods-row.off { opacity: 0.5; }
+.dnd-acmods-row.pos { border-left-color: #4caf50; }
+.dnd-acmods-row.neg { border-left-color: #e05252; }
+.dnd-acmods-row input[type="text"] { flex: 1 1 140px; min-width: 80px; width: auto !important; }
+.dnd-acmods-val { width: 56px !important; flex: 0 0 56px; }
+.dnd-jump-flash { animation: dnd-flash 1.1s ease-out; }
+@keyframes dnd-flash { 0% { box-shadow: 0 0 0 3px var(--interactive-accent); } 100% { box-shadow: 0 0 0 0 transparent; } }
+
+/* ---------- Integração de CA com Recursos de Classe (v1.17) ---------- */
+.dnd-hidden { display: none !important; }
+.dnd-acov-attr { display: inline-flex; align-items: center; gap: 3px; margin-right: 10px; font-size: 0.85em; }
